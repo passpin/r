@@ -22,7 +22,7 @@ struct Controller {
     void cancel(std::string const& s){++generation;scan.cancel();mode=Mode::Idle;job.reset();queued=false;stopRequested=false;inStep=false;say(s);}
     void detach(){++generation;owner=nullptr;status=nullptr;mode=Mode::Idle;job.reset();queued=false;route={};selected=0;stopRequested=false;scan.cancel();}
 } g;
-std::filesystem::path routeFile(char const* name){return (Mod::get()->getSaveDir()/name).toStdPath();}
+std::filesystem::path routeFile(char const* name){auto p = (Mod::get()->getSaveDir()/name).toStdPath(); if(p.isErr()) return {}; return p.unwrap();}
 Point point(PlayLayer* p){if(!p||!p->m_player1)return {NAN,NAN};auto v=p->m_player1->getPosition();return {v.x,v.y};}
 bool dead(PlayLayer* p){return p&&((p->m_player1&&p->m_player1->m_isDead)||(p->m_player2&&p->m_player2->m_isDead));}
 bool permitted(PlayLayer* p){return p&&p==g.owner&&p->m_isPracticeMode;}
@@ -52,7 +52,7 @@ void launch(){
 void saveRecording(){
     g.mode=Mode::Idle;g.stopRequested=false;
     if(!valid(g.route)){g.say("Recording rejected (timing/input)");return;}
-    std::error_code ec;std::filesystem::create_directories(Mod::get()->getSaveDir().toStdPath(),ec);if(ec){g.say("Save directory error");return;}
+    std::error_code ec;auto dir = Mod::get()->getSaveDir().toStdPath(); if(dir.isErr()){g.say("Invalid save path");return;} std::filesystem::create_directories(dir.unwrap(),ec);if(ec){g.say("Save directory error");return;}
     std::ofstream out(routeFile("route.txt"));if(!write(out,g.route)){g.say("Save error");return;}
     g.selected=0;g.say("Saved "+std::to_string(g.route.inputs.size())+" inputs");
 }
