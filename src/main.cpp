@@ -7,6 +7,7 @@
 #include "replay.hpp"
 #include <fstream>
 #include <filesystem>
+#include <asp/fs/std.hpp>
 using namespace geode::prelude;
 using namespace localcounter;
 namespace {
@@ -21,7 +22,7 @@ struct Controller {
     void cancel(std::string const& s){++generation;scan.cancel();mode=Mode::Idle;job.reset();queued=false;stopRequested=false;inStep=false;say(s);}
     void detach(){++generation;owner=nullptr;status=nullptr;mode=Mode::Idle;job.reset();queued=false;route={};selected=0;stopRequested=false;scan.cancel();}
 } g;
-std::filesystem::path file(char const* name){return Mod::get()->getSaveDir()/name;}
+std::filesystem::path routeFile(char const* name){return (Mod::get()->getSaveDir()/name).toStdPath();}
 Point point(PlayLayer* p){if(!p||!p->m_player1)return {NAN,NAN};auto v=p->m_player1->getPosition();return {v.x,v.y};}
 bool dead(PlayLayer* p){return p&&((p->m_player1&&p->m_player1->m_isDead)||(p->m_player2&&p->m_player2->m_isDead));}
 bool permitted(PlayLayer* p){return p&&p==g.owner&&p->m_isPracticeMode;}
@@ -44,15 +45,15 @@ void launch(){
     g.job.reset();g.mode=Mode::Idle;
     if(auto w=g.scan.result()){
         auto msg="Event "+std::to_string(g.selected+1)+": "+std::to_string(w->width())+(w->exact()?" steps":" steps (partial)");
-        std::ofstream out(file("results.tsv"),std::ios::app);out<<g.selected<<'\t'<<w->earlier<<'\t'<<w->later<<'\t'<<w->width()<<'\t'<<w->exact()<<'\n';
+        std::ofstream out(routeFile("results.tsv"),std::ios::app);out<<g.selected<<'\t'<<w->earlier<<'\t'<<w->later<<'\t'<<w->width()<<'\t'<<w->exact()<<'\n';
         g.say(msg);g.finishedResult=true;
     }else g.say("Baseline failed / timing mismatch");
 }
 void saveRecording(){
     g.mode=Mode::Idle;g.stopRequested=false;
     if(!valid(g.route)){g.say("Recording rejected (timing/input)");return;}
-    std::error_code ec;std::filesystem::create_directories(Mod::get()->getSaveDir(),ec);if(ec){g.say("Save directory error");return;}
-    std::ofstream out(file("route.txt"));if(!write(out,g.route)){g.say("Save error");return;}
+    std::error_code ec;std::filesystem::create_directories(Mod::get()->getSaveDir().toStdPath(),ec);if(ec){g.say("Save directory error");return;}
+    std::ofstream out(routeFile("route.txt"));if(!write(out,g.route)){g.say("Save error");return;}
     g.selected=0;g.say("Saved "+std::to_string(g.route.inputs.size())+" inputs");
 }
 }
@@ -72,7 +73,7 @@ class $modify(LocalCounterPlay,PlayLayer) {
         g.cancel("Starting recording");g.route={};g.selected=0;g.mode=Mode::Recording;reset(this);g.say("Recording; tap STOP before end");
     }
     void onStop(CCObject*){if(g.mode==Mode::Recording){g.stopRequested=true;}else if(g.mode==Mode::Scanning)g.cancel("Scan cancelled");}
-    void onLoad(CCObject*){if(g.mode!=Mode::Idle)return;std::ifstream in(file("route.txt"));if(auto r=read(in)){g.route=std::move(*r);g.selected=0;g.say("Loaded route (verify same level)");}else g.say("Invalid route.txt");}
+    void onLoad(CCObject*){if(g.mode!=Mode::Idle)return;std::ifstream in(routeFile("route.txt"));if(auto r=read(in)){g.route=std::move(*r);g.selected=0;g.say("Loaded route (verify same level)");}else g.say("Invalid route.txt");}
     void onNext(CCObject*){if(g.mode==Mode::Idle&&!g.route.inputs.empty()){g.selected=(g.selected+1)%g.route.inputs.size();g.say("Selected input "+std::to_string(g.selected+1));}}
     void onScan(CCObject*){
         if(!permitted(this)||g.mode!=Mode::Idle||!valid(g.route)){g.say("Need practice mode + valid route");return;}
@@ -90,7 +91,7 @@ class $modify(LocalCounterPlay,PlayLayer) {
 };
 class $modify(LocalCounterInput,GJBaseGameLayer) {
     void handleButton(bool down,int button,bool isPlayer1){
-        if(g.owner==this&&!g.resetting&&!g.injecting){
+        if(static_cast<GJBaseGameLayer*>(g.owner)==this&&!g.resetting&&!g.injecting){
             if(g.mode==Mode::Scanning)return;
             if(g.mode==Mode::Recording){
                 if(button<1||button>3||g.route.inputs.size()>=maxInputs){g.cancel("Unsupported input");}
@@ -100,7 +101,7 @@ class $modify(LocalCounterInput,GJBaseGameLayer) {
         GJBaseGameLayer::handleButton(down,button,isPlayer1);
     }
     void processCommands(float dt,bool half,bool last){
-        if(g.owner!=this||g.resetting||g.mode==Mode::Idle){GJBaseGameLayer::processCommands(dt,half,last);return;}
+        if(static_cast<GJBaseGameLayer*>(g.owner)!=this||g.resetting||g.mode==Mode::Idle){GJBaseGameLayer::processCommands(dt,half,last);return;}
         if(!permitted(g.owner)){g.cancel("Practice mode required");GJBaseGameLayer::processCommands(dt,half,last);return;}
         if(g.mode==Mode::Recording){
             if(g.stopRequested){g.route.end=point(g.owner);saveRecording();GJBaseGameLayer::processCommands(dt,half,last);return;}
