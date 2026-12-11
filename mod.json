@@ -1,0 +1,9 @@
+{
+  "geode": "6.0.0",
+  "gd": {"android": "2.2091"},
+  "id": "localcounter.classic-adapter",
+  "name": "Local Counter Adapter (Test)",
+  "version": "v0.1.0",
+  "developer": "Local Counter",
+  "description": "Experimental local frame-window scanner using full practice-mode replays. Not Jade Counter."
+}

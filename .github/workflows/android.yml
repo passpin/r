@@ -1,0 +1,18 @@
+name: Android64 test build
+on: [workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Host tests
+        run: |
+          cmake -S . -B host-build -DLOCAL_COUNTER_HOST_TESTS=ON
+          cmake --build host-build
+          ctest --test-dir host-build --output-on-failure
+      - uses: geode-sdk/build-geode-mod@main
+        with:
+          sdk: given
+          target: Android64
