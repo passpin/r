@@ -1,117 +1,152 @@
 #include <Geode/Geode.hpp>
-#include <Geode/modify/PlayLayer.hpp>
-#include <Geode/modify/GJBaseGameLayer.hpp>
-#include <Geode/binding/UILayer.hpp>
-#include <Geode/binding/PlayerObject.hpp>
+#include <Geode/modify/MenuLayer.hpp>
+#include <Geode/modify/CCScheduler.hpp>
+#include <Geode/binding/PlayLayer.hpp>
+#include <Geode/binding/GJGameLevel.hpp>
 #include <Geode/binding/CCMenuItemSpriteExtra.hpp>
-#include "replay.hpp"
-#include <fstream>
-#include <filesystem>
 #include <asp/fs/std.hpp>
+#include <filesystem>
+#include <fstream>
+#include <chrono>
+#include <set>
+#include "queue.hpp"
 using namespace geode::prelude;
-using namespace localcounter;
 namespace {
-enum class Mode{Idle,Recording,Scanning};
-struct Controller {
-    PlayLayer* owner=nullptr; Mode mode=Mode::Idle;
-    Recording route; classic::ScanSession scan; Replay replay;
-    std::optional<classic::TrialRequest> job;
-    size_t selected=0; uint64_t generation=0; bool resetting=false,injecting=false,inStep=false,stopRequested=false,queued=false;
-    bool finishedResult=false; size_t tick=0; CCLabelBMFont* status=nullptr;
-    void say(std::string const& s){log::info("Local Counter: {}",s);if(status)status->setString(s.c_str());}
-    void cancel(std::string const& s){++generation;scan.cancel();mode=Mode::Idle;job.reset();queued=false;stopRequested=false;inStep=false;say(s);}
-    void detach(){++generation;owner=nullptr;status=nullptr;mode=Mode::Idle;job.reset();queued=false;route={};selected=0;stopRequested=false;scan.cancel();}
-} g;
-std::filesystem::path routeFile(char const* name){auto p = (Mod::get()->getSaveDir()/name).toStdPath(); if(p.isErr()) return {}; return p.unwrap();}
-Point point(PlayLayer* p){if(!p||!p->m_player1)return {NAN,NAN};auto v=p->m_player1->getPosition();return {v.x,v.y};}
-bool dead(PlayLayer* p){return p&&((p->m_player1&&p->m_player1->m_isDead)||(p->m_player2&&p->m_player2->m_isDead));}
-bool permitted(PlayLayer* p){return p&&p==g.owner&&p->m_isPracticeMode;}
-void reset(PlayLayer* p){g.resetting=true;p->resetLevelFromStart();g.resetting=false;g.tick=0;}
-void launch();
-void complete(classic::Outcome outcome){
-    if(g.mode!=Mode::Scanning||!g.job||g.queued)return;
-    g.queued=true;auto gen=g.generation;auto token=g.job->token;
-    Loader::get()->queueInMainThread([gen,token,outcome]{
-        if(g.generation!=gen||g.owner!=PlayLayer::get()||g.mode!=Mode::Scanning||!g.job||g.job->token!=token)return;
-        g.queued=false;g.scan.record(token,outcome);g.job.reset();launch();
-    });
+namespace fs=std::filesystem;
+using Clock=std::chrono::steady_clock;
+enum class Phase {idle, launch, pause, panel, count, result, settle};
+struct Batch {
+    Phase phase=Phase::idle;
+    std::vector<fw::Test> tests;
+    size_t i=0;
+    fs::path folder,windows;
+    std::set<fs::path> previous;
+    PlayLayer* layer=nullptr;
+    Clock::time_point start,next;
+    void note(std::string s) {
+        log::info("FW174 {}",s);
+        if(!folder.empty()) std::ofstream(folder/"run.log",std::ios::app)<<s<<'\n';
+    }
+    void at(Phase p,int delay){
+        phase=p;start=Clock::now();next=start+std::chrono::milliseconds(delay);
+    }
+    void stop(std::string s) {
+        phase=Phase::idle; note(s);
+        FLAlertLayer::create("FW174",s.c_str(),"OK")->show();
+    }
+} run;
+bool hasText(CCNode* node,char const* text){
+    if(auto label=typeinfo_cast<CCLabelBMFont*>(node))
+        if(label->getString() && std::string(label->getString())==text)return true;
+    if(auto kids=node->getChildren())for(auto obj:CCArrayExt<CCNode*>(kids))
+        if(hasText(obj,text))return true;
+    return false;
 }
-void launch(){
-    if(!permitted(g.owner)){g.cancel("Use practice mode");return;}
-    while(auto job=g.scan.next()){
-        if(!g.replay.start(g.route,job->route)){g.scan.record(job->token,classic::Outcome::Unknown);continue;}
-        g.job=std::move(job);g.say("Testing offset "+std::to_string(g.job->offset));reset(g.owner);return;
+CCMenuItem* findItem(CCNode* node,bool panel) {
+    if(!node||!node->isVisible())return nullptr;
+    if(auto item=typeinfo_cast<CCMenuItem*>(node);item&&item->isEnabled()){
+        if(panel ? item->getID()=="anticroom.antics-counter/antics-counter-button" :
+                   hasText(item,"Count Macro")) return item;
     }
-    g.job.reset();g.mode=Mode::Idle;
-    if(auto w=g.scan.result()){
-        auto msg="Event "+std::to_string(g.selected+1)+": "+std::to_string(w->width())+(w->exact()?" steps":" steps (partial)");
-        std::ofstream out(routeFile("results.tsv"),std::ios::app);out<<g.selected<<'\t'<<w->earlier<<'\t'<<w->later<<'\t'<<w->width()<<'\t'<<w->exact()<<'\n';
-        g.say(msg);g.finishedResult=true;
-    }else g.say("Baseline failed / timing mismatch");
+    if(auto kids=node->getChildren())for(auto obj:CCArrayExt<CCNode*>(kids))
+        if(auto match=findItem(obj,panel))return match;
+    return nullptr;
 }
-void saveRecording(){
-    g.mode=Mode::Idle;g.stopRequested=false;
-    if(!valid(g.route)){g.say("Recording rejected (timing/input)");return;}
-    std::error_code ec;auto dir = Mod::get()->getSaveDir().toStdPath(); if(dir.isErr()){g.say("Invalid save path");return;} std::filesystem::create_directories(dir.unwrap(),ec);if(ec){g.say("Save directory error");return;}
-    std::ofstream out(routeFile("route.txt"));if(!write(out,g.route)){g.say("Save error");return;}
-    g.selected=0;g.say("Saved "+std::to_string(g.route.inputs.size())+" inputs");
+std::set<fs::path> results(){
+    std::set<fs::path> paths;std::error_code ec;
+    for(fs::directory_iterator it(run.windows,ec),end;!ec&&it!=end;it.increment(ec)){
+        auto p=it->path();
+        if(p.extension()==".json"&&p.filename().string().starts_with(run.tests[run.i].name+" "))paths.insert(p);
+    }
+    return paths;
+}
+void tick(){
+    auto now=Clock::now();
+    if(run.phase==Phase::idle||now<run.next)return;
+    run.next=now+std::chrono::milliseconds(250);
+    auto elapsed=std::chrono::duration_cast<std::chrono::seconds>(now-run.start).count();
+    auto director=CCDirector::sharedDirector();
+    auto scene=director->getRunningScene();
+    if(!scene)return;
+    std::error_code ec;
+    if(fs::exists(run.folder/"STOP",ec))return run.stop("Stopped by STOP file.");
+    if(run.layer && PlayLayer::get()!=run.layer){run.phase=Phase::idle;run.note("Scene left, stopped");return;}
+    auto const& t=run.tests[run.i];
+    if(elapsed>(run.phase==Phase::result?120:10))return run.stop("Timeout on "+t.name+". Check run.log. No test skipped.");
+    switch(run.phase){
+    case Phase::launch:{
+        run.note("Opening "+t.name);
+        auto level=GJGameLevel::create();
+        if(!level)return run.stop("Cannot create test level.");
+        level->m_levelName=t.name;level->m_levelString=t.data;
+        level->m_levelType=GJLevelType::Editor;
+        auto next=PlayLayer::scene(level,false);
+        if(!next)return run.stop("Could not open test scene.");
+        run.layer=PlayLayer::get();
+        run.at(Phase::pause,500);
+        director->replaceScene(next);break;
+    }
+    case Phase::pause:{
+        auto p=PlayLayer::get();
+        if(!p||!p->m_level||std::string(p->m_level->m_levelName.c_str())!=t.name)return run.stop("Unexpected level.");
+        run.layer=p;run.note("Opening pause menu");run.at(Phase::panel,500);
+        p->pauseGame(false);break;
+    }
+    case Phase::panel:
+        if(auto b=findItem(scene,true)){
+            run.note("Opening Antics");run.at(Phase::count,600);b->activate();
+        }
+        break;
+    case Phase::count:
+        if(auto b=findItem(scene,false)){
+            run.previous=results();run.note("Count Macro "+t.name);
+            run.at(Phase::result,750);b->activate();
+        }
+        break;
+    case Phase::result:
+        for(auto& p:results()){
+            if(run.previous.contains(p))continue;
+            std::ifstream in(p);
+            std::string json((std::istreambuf_iterator<char>(in)),{});
+            if(!fw::result(json,t.name))continue;
+            run.note("Saved "+p.filename().string());
+            run.at(Phase::settle,2000);break;
+        }
+        break;
+    case Phase::settle:
+        if(++run.i==run.tests.size())return run.stop("Batch finished. Check saved measurements.");
+        run.at(Phase::launch,200);break;
+    default:break;
+    }
 }
 }
-class $modify(LocalCounterPlay,PlayLayer) {
-    void onEnterTransitionDidFinish(){
-        PlayLayer::onEnterTransitionDidFinish();
-        g.detach();g.owner=this;
-        if(!m_uiLayer)return;
-        auto menu=CCMenu::create();menu->setID("local-counter-controls");menu->setPosition({0,0});
-        auto size=CCDirector::sharedDirector()->getWinSize();
-        auto add=[&](char const* text,SEL_MenuHandler cb,float x){auto label=CCLabelBMFont::create(text,"bigFont.fnt");label->setScale(.38f);auto b=CCMenuItemSpriteExtra::create(label,this,cb);b->setPosition({x,size.height-42.f});menu->addChild(b);};
-        add("REC",menu_selector(LocalCounterPlay::onRecord),32);add("STOP",menu_selector(LocalCounterPlay::onStop),77);add("LOAD",menu_selector(LocalCounterPlay::onLoad),125);add("NEXT",menu_selector(LocalCounterPlay::onNext),174);add("SCAN",menu_selector(LocalCounterPlay::onScan),221);
-        g.status=CCLabelBMFont::create("Local Counter: practice only","bigFont.fnt");g.status->setScale(.30f);g.status->setAnchorPoint({0,0.5f});g.status->setPosition({10,size.height-57.f});menu->addChild(g.status);m_uiLayer->addChild(menu,100);
+class $modify(FWBatchMenu,MenuLayer){
+    bool init(){
+        if(!MenuLayer::init())return false;
+        auto menu=CCMenu::create();
+        auto label=CCLabelBMFont::create("FW174","bigFont.fnt");label->setScale(.42f);
+        auto key=CCMenuItemSpriteExtra::create(label,this,menu_selector(FWBatchMenu::onTests));
+        menu->addChild(key);menu->setPosition({45,55});addChild(menu,100);
+        return true;
     }
-    void onRecord(CCObject*){
-        if(!permitted(this)){g.say("Enable practice mode first");return;}
-        g.cancel("Starting recording");g.route={};g.selected=0;g.mode=Mode::Recording;reset(this);g.say("Recording; tap STOP before end");
+    void onTests(CCObject*){
+        if(run.phase!=Phase::idle)return;
+        auto path=Mod::get()->getSaveDir().toStdPath();
+        if(path.isErr())return run.stop("Save directory unavailable.");
+        run=Batch{};run.folder=path.unwrap();
+        run.windows=run.folder.parent_path().parent_path().parent_path()/"geode-persistent"/"anticroom.antics-counter"/"windows";
+        std::ifstream f(run.folder/"queue.txt");
+        run.tests=fw::read(f);
+        if(run.tests.empty())return run.stop("Missing or invalid queue.txt.");
+        std::error_code ec;
+        if(!fs::is_directory(run.windows,ec))return run.stop("Missing Antics results folder.");
+        if(!Loader::get()->isModLoaded("anticroom.antics-counter"))return run.stop("Enable Antics first.");
+        run.note("Starting batch");run.at(Phase::launch,200);
     }
-    void onStop(CCObject*){if(g.mode==Mode::Recording){g.stopRequested=true;}else if(g.mode==Mode::Scanning)g.cancel("Scan cancelled");}
-    void onLoad(CCObject*){if(g.mode!=Mode::Idle)return;std::ifstream in(routeFile("route.txt"));if(auto r=read(in)){g.route=std::move(*r);g.selected=0;g.say("Loaded route (verify same level)");}else g.say("Invalid route.txt");}
-    void onNext(CCObject*){if(g.mode==Mode::Idle&&!g.route.inputs.empty()){g.selected=(g.selected+1)%g.route.inputs.size();g.say("Selected input "+std::to_string(g.selected+1));}}
-    void onScan(CCObject*){
-        if(!permitted(this)||g.mode!=Mode::Idle||!valid(g.route)){g.say("Need practice mode + valid route");return;}
-        ++g.generation;g.mode=Mode::Scanning;g.scan.start(g.route.inputs,g.selected,60);launch();
-    }
-    void destroyPlayer(PlayerObject* player,GameObject* object){
-        PlayLayer::destroyPlayer(player,object);
-        if(g.owner!=this||g.resetting||!dead(this))return;
-        if(g.mode==Mode::Scanning)complete(classic::Outcome::Fail);
-        else if(g.mode==Mode::Recording)g.cancel("Died; recording discarded");
-    }
-    void resetLevel(){if(g.owner==this&&!g.resetting&&g.mode!=Mode::Idle&&!g.queued)g.cancel("Manual reset; cancelled");PlayLayer::resetLevel();}
-    void levelComplete(){if(g.owner==this&&g.mode==Mode::Scanning){complete(classic::Outcome::Unknown);return;}if(g.owner==this&&g.mode==Mode::Recording)g.cancel("Stop recording before level end");PlayLayer::levelComplete();}
-    void onExit(){if(g.owner==this)g.detach();PlayLayer::onExit();}
 };
-class $modify(LocalCounterInput,GJBaseGameLayer) {
-    void handleButton(bool down,int button,bool isPlayer1){
-        if(static_cast<GJBaseGameLayer*>(g.owner)==this&&!g.resetting&&!g.injecting){
-            if(g.mode==Mode::Scanning)return;
-            if(g.mode==Mode::Recording){
-                if(button<1||button>3||g.route.inputs.size()>=maxInputs){g.cancel("Unsupported input");}
-                else g.route.inputs.push_back({g.tick,0,static_cast<uint32_t>(button),isPlayer1?1u:0u,down});
-            }
-        }
-        GJBaseGameLayer::handleButton(down,button,isPlayer1);
-    }
-    void processCommands(float dt,bool half,bool last){
-        if(static_cast<GJBaseGameLayer*>(g.owner)!=this||g.resetting||g.mode==Mode::Idle){GJBaseGameLayer::processCommands(dt,half,last);return;}
-        if(!permitted(g.owner)){g.cancel("Practice mode required");GJBaseGameLayer::processCommands(dt,half,last);return;}
-        if(g.mode==Mode::Recording){
-            if(g.stopRequested){g.route.end=point(g.owner);saveRecording();GJBaseGameLayer::processCommands(dt,half,last);return;}
-            if(half||!std::isfinite(dt)||dt<=0||dt>.25f||g.route.steps.size()>=maxSteps){g.cancel("Unsupported tick cadence");GJBaseGameLayer::processCommands(dt,half,last);return;}
-            g.route.steps.push_back({dt,half,last});g.inStep=true;GJBaseGameLayer::processCommands(dt,half,last);g.inStep=false;++g.tick;return;
-        }
-        if(g.queued)return;
-        if(g.replay.atEnd()){complete(g.replay.finish(point(g.owner)));return;}
-        auto s=g.replay.step({dt,half,last});if(!s.ok){complete(classic::Outcome::Unknown);return;}
-        g.injecting=true;for(auto& e:s.events)GJBaseGameLayer::handleButton(e.down,static_cast<int>(e.streamA),e.streamB!=0);g.injecting=false;
-        GJBaseGameLayer::processCommands(dt,half,last);
+class $modify(FWBatchScheduler,CCScheduler){
+    void update(float dt){
+        CCScheduler::update(dt);
+        tick();
     }
 };
