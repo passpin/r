@@ -144,8 +144,13 @@ class $modify(FWBatchMenu,MenuLayer){
         run.note("Starting batch");run.at(Phase::launch,200);
     }
 };
+void observeFrame174(bool batch);
 class $modify(FWBatchScheduler,CCScheduler){
+    static void onModify(auto& self){
+        (void) self.setHookPriority("CCScheduler::update",Priority::VeryEarly);
+    }
     void update(float dt){
+        observeFrame174(run.phase!=Phase::idle);
         CCScheduler::update(dt);
         tick();
     }

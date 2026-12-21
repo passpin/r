@@ -70,18 +70,16 @@ void state(PlayLayer* p){
         tr.add(cmd.m_isPush?'Q':'q',cmd.m_timestamp);
 }
 }
-class $modify(FWObserveFrame,CCScheduler) {
-    static void onModify(auto& self){
-        (void) self.setHookPriority("CCScheduler::update",Priority::VeryEarly);
-    }
-    void update(float dt){
-        auto p=PlayLayer::get();
-        if(p!=trace174.target && !trace174.target && !eligible(p)) {CCScheduler::update(dt);return;}
-        if(p)state(p);else if(trace174.target){trace174.flush();trace174=Trace{};}
-        CCScheduler::update(dt);
-        if(trace174.target && (trace174.render%120==0||trace174.full))trace174.flush();
-    }
-};
+void observeFrame174(bool batch){
+    auto p=PlayLayer::get();
+    if(p!=trace174.target && !trace174.target && !eligible(p))return;
+    if(p){
+        bool fresh=p!=trace174.target;
+        state(p);
+        if(fresh && batch)trace174.add('M');
+    } else if(trace174.target){trace174.flush();trace174=Trace{};}
+    if(trace174.target && (trace174.render%120==0||trace174.full))trace174.flush();
+}
 class $modify(FWObservePlayer,PlayerObject) {
     static void onModify(auto& self){
         (void) self.setHookPriority("PlayerObject::update",Priority::VeryLate);
@@ -96,7 +94,7 @@ class $modify(FWObservePlayer,PlayerObject) {
 };
 class $modify(FWObserveInput,GJBaseGameLayer){
     void handleButton(bool down,int button,bool player1){
-        if(trace174.target==this&&button==1&&player1)trace174.add(down?'P':'R');
+        if(static_cast<GJBaseGameLayer*>(trace174.target)==this&&button==1&&player1)trace174.add(down?'P':'R');
         GJBaseGameLayer::handleButton(down,button,player1);
     }
 };
