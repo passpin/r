@@ -15,3 +15,9 @@ The runner opens temporary levels and looks for the Antics pause button and Coun
 Exit the test level to stop scheduling tests. A file named STOP next to queue.txt also stops the queue and must be removed before restarting. This does not cancel an Antics count already in progress. See run.log next to queue.txt for progress.
 
 This is a test build. The host tests cover queue parsing and result identification only. Android gameplay compatibility needs device testing.
+
+## Local physics diagnostics
+
+Version 0.2 records a bounded trace when playing local editor levels named Unnamed 174 or beginning with FW174. No input or physics values are changed. physics.tsv in the mod save directory contains level, render number, event, event value, P1 position and vertical velocity, warp and the destruction object's ID and position. S records the double-precision monotonic clock spacing in ps. E and O indicate the CBF settings allow or disable substeps. Q/q mark queued jump input timestamps, P/R button dispatch, B/A player step boundaries, X reset, D destruction call and C completion call. A destruction call alone is not proof of death. Measurements are buffered for 120 frames and limited to 65536 events per scene.
+
+The regular seven-run sequence uses the Antics simulator and cannot prove native CBF compatibility. An enabled mod and a matching CBF measurement are separate claims. Inspect native play independently.
