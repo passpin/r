@@ -83,7 +83,7 @@ void tick(){
         auto next=PlayLayer::scene(level,false);
         if(!next)return run.stop("Could not open test scene.");
         run.layer=PlayLayer::get();
-        run.at(Phase::pause,500);
+        run.at(Phase::pause,100);
         director->replaceScene(next);break;
     }
     case Phase::pause:{
